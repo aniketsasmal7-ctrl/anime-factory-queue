@@ -17,11 +17,11 @@ Modes (--mode):
 
 Environment:
   COMPOSIO_API_KEY               Composio project API key (required for post/check)
-  COMPOSIO_CONNECTED_ACCOUNT_ID  "@fillmylife._" (looked up by handle) or a Composio connected-account id
+  COMPOSIO_CONNECTED_ACCOUNT_ID  "@hanniesaysx" (looked up by handle) or a Composio connected-account id
   QUEUE_PATH                     optional, defaults to queue.json next to this script
 
-ANIME FACTORY safety rule: this publisher posts ONLY to @fillmylife._. Before posting it asks
-Instagram which account the connection belongs to; if the username is not fillmylife._
+ANIME FACTORY safety rule: this publisher posts ONLY to @hanniesaysx (the anime page; videos show @fillmylife._). Before posting it asks
+Instagram which account the connection belongs to; if the username is not hanniesaysx
 (for example @gtainsidertips), it stops and posts nothing.
 """
 
@@ -41,7 +41,7 @@ API = "https://backend.composio.dev/api/v3.1"
 IST = timezone(timedelta(hours=5, minutes=30), "IST")
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUEUE_PATH = os.environ.get("QUEUE_PATH") or os.path.join(HERE, "queue.json")
-TARGET_USERNAME = "fillmylife._"      # the ONLY account this publisher may post to
+TARGET_USERNAME = "hanniesaysx"      # the ONLY account this publisher may post to
 FORBIDDEN_USERNAMES = {"gtainsidertips"}
 IG_USER_ID = ""                       # filled in from the verified account at startup
 MAX_LATE = timedelta(hours=12)        # never posted and older than this -> skipped, not posted late
@@ -135,7 +135,7 @@ class Composio:
         return str(find_value(data, "id") or ""), str(find_value(data, "username") or "").lstrip("@").lower()
 
     def verify_target(self):
-        """Find the @fillmylife._ connection and refuse anything else. Sets IG_USER_ID."""
+        """Find the @hanniesaysx connection and refuse anything else. Sets IG_USER_ID."""
         global IG_USER_ID
         if self.dry:
             IG_USER_ID = "dry_ig_user"
@@ -440,11 +440,11 @@ def main():
         return run_check(c, queue)
 
     if not c.account_id:
-        log("ERROR: COMPOSIO_CONNECTED_ACCOUNT_ID is not set (it should be @fillmylife._).")
+        log("ERROR: COMPOSIO_CONNECTED_ACCOUNT_ID is not set (it should be @hanniesaysx).")
         return 1
     if any(i.get("status") == "pending" for i in queue["items"]):
         try:
-            c.verify_target()          # never post unless the connection really is @fillmylife._
+            c.verify_target()          # never post unless the connection really is @hanniesaysx
         except Exception as e:
             log(f"ERROR: {e}")
             return 1
