@@ -1,0 +1,68 @@
+# ANIME FACTORY: publishes due Reels from queue.json to @fillmylife._ ONLY, through Composio.
+#
+# Two ways it keeps posting on time:
+#  1. GitHub's timer starts a run every 15 minutes, 24/7.
+#  2. Each "post" run stays awake (up to about 5.5 hours) and publishes every Reel at its
+#     scheduled time, then starts a fresh run if Reels are still waiting. So posting keeps
+#     going even if GitHub's timer is late or skips runs.
+# Only one run works at a time (concurrency), so a Reel is never posted twice.
+name: Publish due anime Reels
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "post = publish due Reels (default), check = test connection, dryrun = practice run"
+        type: choice
+        default: post
+        options: [post, check, dryrun]
+
+permissions:
+  contents: write   # save queue.json back
+  actions: write    # start the next run
+
+concurrency:
+  group: anime-publish-reels
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish due anime Reels
+        id: pub
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          COMPOSIO_CONNECTED_ACCOUNT_ID: "@fillmylife._"   # looked up by handle; never @gtainsidertips
+          MODE: ${{ inputs.mode || 'post' }}
+        run: |
+          if [ "$MODE" = "post" ]; then
+            python3 cloud_publisher.py --mode post --watch 330
+          else
+            python3 cloud_publisher.py --mode "$MODE"
+          fi
+
+      - name: Commit queue.json
+        if: always() && (inputs.mode || 'post') == 'post'
+        run: |
+          if git diff --quiet -- queue.json; then
+            echo "queue.json unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add queue.json
+          git commit -m "Update queue.json status"
+          git pull --rebase
+          git push
+
+      - name: Start the next run (Reels still waiting)
+        if: always() && steps.pub.outputs.relaunch == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --repo "${{ github.repository }}" --ref main -f mode=post
