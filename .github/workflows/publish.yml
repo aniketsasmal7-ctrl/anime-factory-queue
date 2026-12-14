@@ -1,4 +1,4 @@
-# ANIME FACTORY: publishes due Reels from queue.json to @fillmylife._ ONLY, through Composio.
+# ANIME FACTORY: publishes due Reels from queue.json to @hanniesaysx ONLY, through Composio.
 #
 # Two ways it keeps posting on time:
 #  1. GitHub's timer starts a run every 15 minutes, 24/7.
@@ -38,7 +38,7 @@ jobs:
         id: pub
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
-          COMPOSIO_CONNECTED_ACCOUNT_ID: "@fillmylife._"   # looked up by handle; never @gtainsidertips
+          COMPOSIO_CONNECTED_ACCOUNT_ID: "@hanniesaysx"   # looked up by handle; never @gtainsidertips
           MODE: ${{ inputs.mode || 'post' }}
         run: |
           if [ "$MODE" = "post" ]; then
