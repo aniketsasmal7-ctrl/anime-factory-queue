@@ -230,7 +230,7 @@ class Composio:
         if body is not None:
             req["body"] = body
         if query:
-            req["parameters"] = [{"name": k, "value": str(v), "in": "query"} for k, v in query.items()]
+            req["parameters"] = [{"name": k, "value": str(v), "type": "query"} for k, v in query.items()]
         try:
             out = self.request("POST", "/tools/execute/proxy", req)
         except RuntimeError as e:
