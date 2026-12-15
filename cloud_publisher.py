@@ -4,11 +4,20 @@ cloud_publisher.py - runs on GitHub Actions every 15 minutes (standard library o
 
 Reads queue.json and publishes every "pending" Reel whose scheduled_ist time has arrived
 (compared in Asia/Kolkata time) through Composio's API:
-  1. create a REELS container      (INSTAGRAM_POST_IG_USER_MEDIA)
+  1. create a REELS container      (INSTAGRAM_POST_IG_USER_MEDIA for "normal" Reels;
+                                    for "trial" Reels a direct Graph API call through
+                                    Composio's proxy, because Composio's tool has no trial_params)
   2. wait until status_code=FINISHED (INSTAGRAM_GET_POST_STATUS)
   3. publish it live                (INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH)
   4. read it back for the permalink (INSTAGRAM_GET_IG_MEDIA)
 and marks the item "published" in queue.json (the workflow commits the file back).
+
+Reel type (queue item field "reel_type"; missing = "normal"):
+  normal  posts straight to the main Reels feed, shown to followers (share_to_feed=true)
+  trial   Instagram Trial Reel: shown to non-followers first; trial_params
+          {"graduation_strategy": "SS_PERFORMANCE"} makes Instagram share it with
+          followers automatically if it performs well. A trial Reel is never posted as
+          normal: if the trial container can't be created, the item fails instead.
 
 Modes (--mode):
   post    publish due Reels (default; used by the schedule)
@@ -48,6 +57,16 @@ MAX_LATE = timedelta(hours=12)        # never posted and older than this -> skip
 MAX_ATTEMPTS = 3
 POLL_EVERY_SECONDS = 10
 POLL_LIMIT = timedelta(minutes=10)
+REEL_TYPES = ("normal", "trial")
+TRIAL_PARAMS = {"graduation_strategy": "SS_PERFORMANCE"}   # auto-share winners to followers
+
+
+def reel_type_of(item):
+    """'normal' (default) or 'trial'. Raises on anything else, so a typo never posts the wrong way."""
+    value = str(item.get("reel_type") or "normal").strip().lower()
+    if value not in REEL_TYPES:
+        raise RuntimeError(f'reel_type must be "normal" or "trial", not {item.get("reel_type")!r}')
+    return value
 
 
 def log(msg):
@@ -168,7 +187,7 @@ class Composio:
     def request(self, method, path, body=None):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
         req = urllib.request.Request(
-            API + path,
+            path if path.startswith("http") else API + path,
             data=data,
             method=method,
             headers={
@@ -200,6 +219,42 @@ class Composio:
             raise RuntimeError(f"{slug} failed: {json.dumps(out.get('error'), ensure_ascii=False)[:800]}")
         return out.get("data") or {}
 
+    def graph(self, method, endpoint, body=None, query=None):
+        """Call the Instagram Graph API directly through Composio's proxy, using the verified
+        @hanniesaysx connection (Composio adds the credentials). Returns Instagram's JSON."""
+        if self.dry:
+            return self._fake_graph(method, endpoint, body)
+        if not IG_USER_ID:
+            self.verify_target()
+        req = {"endpoint": endpoint, "method": method, "connected_account_id": self.account_id}
+        if body is not None:
+            req["body"] = body
+        if query:
+            req["parameters"] = [{"name": k, "value": str(v), "in": "query"} for k, v in query.items()]
+        try:
+            out = self.request("POST", "/tools/execute/proxy", req)
+        except RuntimeError as e:
+            if "HTTP 404" not in str(e):
+                raise
+            out = self.request("POST", API.rsplit("/", 1)[0] + "/v3/tools/execute/proxy", req)
+        status = int(out.get("status") or 0)
+        data = out.get("data")
+        if isinstance(data, dict) and data.get("error"):
+            err = data["error"]
+            msg = err.get("error_user_msg") or err.get("message") if isinstance(err, dict) else err
+            raise RuntimeError(f"Instagram {method} {endpoint} -> HTTP {status or '?'}: {msg}")
+        if status >= 400:
+            raise RuntimeError(f"Instagram {method} {endpoint} -> HTTP {status}: "
+                               f"{json.dumps(data, ensure_ascii=False)[:500]}")
+        return data if isinstance(data, dict) else {}
+
+    def _fake_graph(self, method, endpoint, body):
+        if method == "POST" and endpoint.endswith("/media"):
+            if (body or {}).get("trial_params") != TRIAL_PARAMS:
+                raise RuntimeError("dry run: trial container built without trial_params")
+            return {"id": f"dry_trial_container_{random.randint(1000, 9999)}"}
+        return {"id": "dry_ig_user", "username": TARGET_USERNAME}
+
     def instagram_accounts(self):
         out = self.request("GET", "/connected_accounts?toolkit_slugs=instagram&limit=50")
         items = out.get("items") or []
@@ -226,22 +281,36 @@ def publish_item(c, item, save):
     if problem:
         raise RuntimeError(f"caption check failed: {problem}")
     c.last_caption = caption
+    kind = reel_type_of(item)
 
     creation_id = item.get("creation_id")          # reuse a container from an earlier attempt
+    if creation_id and item.get("creation_reel_type", "normal") != kind:
+        creation_id = None                         # reel_type changed since: build a new container
     if not creation_id:
-        created = c.tool("INSTAGRAM_POST_IG_USER_MEDIA", {
-            "ig_user_id": IG_USER_ID,
-            "media_type": "REELS",
-            "video_url": str(item["video_url"]),
-            "caption": caption,                    # literal "#" - never encoded
-            "share_to_feed": True,
-        })
+        if kind == "trial":
+            # Composio's INSTAGRAM_POST_IG_USER_MEDIA has no trial_params, so call the
+            # Graph API's POST /{ig-user-id}/media directly through Composio's proxy.
+            created = c.graph("POST", f"/{IG_USER_ID}/media", body={
+                "media_type": "REELS",
+                "video_url": str(item["video_url"]),
+                "caption": caption,                # literal "#" - never encoded
+                "trial_params": TRIAL_PARAMS,
+            })
+        else:
+            created = c.tool("INSTAGRAM_POST_IG_USER_MEDIA", {
+                "ig_user_id": IG_USER_ID,
+                "media_type": "REELS",
+                "video_url": str(item["video_url"]),
+                "caption": caption,                # literal "#" - never encoded
+                "share_to_feed": True,
+            })
         creation_id = str(find_value(created, "id") or "")
         if not creation_id:
             raise RuntimeError("container created but no id returned")
         item["creation_id"] = creation_id
+        item["creation_reel_type"] = kind
         save()
-        log(f"  container {creation_id} created")
+        log(f"  {kind} container {creation_id} created")
 
     deadline = datetime.now(timezone.utc) + POLL_LIMIT
     while True:
@@ -264,11 +333,12 @@ def publish_item(c, item, save):
     if not media_id:
         raise RuntimeError("publish returned no media id")
     item["status"] = "published"
+    item["published_as"] = kind
     item["media_id"] = media_id
     item["published_utc"] = now_utc()
     item.pop("last_error", None)
     save()
-    log(f"  PUBLISHED media {media_id}")
+    log(f"  PUBLISHED {kind} Reel, media {media_id}")
 
     try:
         media = c.tool("INSTAGRAM_GET_IG_MEDIA", {"ig_media_id": media_id, "fields": "id,caption,permalink"})
@@ -302,10 +372,20 @@ def run_check(c, queue):
             return 1
         limit = c.tool("INSTAGRAM_GET_IG_USER_CONTENT_PUBLISHING_LIMIT", {"ig_user_id": IG_USER_ID})
         log("Connection works. Publishing limit: " + json.dumps(limit, ensure_ascii=False)[:300])
+        try:   # read-only: proves the direct route used for trial Reels works
+            me = c.graph("GET", "/me", query={"fields": "id,username"})
+            log(f"Trial Reel route works (direct Instagram call answered as @{me.get('username')}).")
+        except Exception as e:
+            log(f"WARNING: trial Reel route failed, trial Reels would not post: {e}")
+            return 1
     for it in queue["items"]:
         bad = caption_problem(str(it.get("caption") or ""))
-        log(f"  {it.get('status', '?'):<13} {it.get('scheduled_ist')}  {it.get('file') or it.get('id')}"
-            + (f"  <- caption problem: {bad}" if bad else ""))
+        try:
+            kind = reel_type_of(it)
+        except Exception as e:
+            kind, bad = "?", bad or str(e)
+        log(f"  {it.get('status', '?'):<13} {kind:<6} {it.get('scheduled_ist')}  {it.get('file') or it.get('id')}"
+            + (f"  <- problem: {bad}" if bad else ""))
     return 0
 
 
@@ -329,7 +409,7 @@ def run_publish(c, queue, dry):
             log(f"{item.get('id')}: more than 12h overdue, skipped")
             continue
 
-        log(f"{item.get('id')}: due at {when:%Y-%m-%d %H:%M} IST, publishing...")
+        log(f"{item.get('id')}: due at {when:%Y-%m-%d %H:%M} IST, publishing ({item.get('reel_type') or 'normal'})...")
         try:
             publish_item(c, item, save)
             posted += 1
