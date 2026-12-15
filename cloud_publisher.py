@@ -226,7 +226,8 @@ class Composio:
             return self._fake_graph(method, endpoint, body)
         if not IG_USER_ID:
             self.verify_target()
-        req = {"endpoint": endpoint, "method": method, "connected_account_id": self.account_id}
+        req = {"endpoint": endpoint, "method": method,
+               "connected_account_id": self.account_id, "user_id": self.user_id}
         if body is not None:
             req["body"] = body
         if query:
