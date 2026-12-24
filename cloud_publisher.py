@@ -489,7 +489,11 @@ def run_watch(c, queue, minutes):
             when = now + timedelta(minutes=5)
         if when > deadline:
             log(f"Next Reel ({item.get('id')}) is at {nxt[0]:%Y-%m-%d %H:%M} IST, after this run's time limit. "
-                "Handing over to a fresh run.")
+                f"Staying awake until {deadline:%H:%M} IST, then handing over to a fresh run.")
+            # Wait here: handing over straight away would start hundreds of short runs in a row
+            # whenever the next Reel is many hours away.
+            while datetime.now(IST) < deadline:
+                time.sleep(min(60, max(1, (deadline - datetime.now(IST)).total_seconds())))
             set_output("relaunch", "true")
             return 1 if had_errors else 0
         log(f"Waiting until {when:%Y-%m-%d %H:%M} IST for {item.get('id')}...")
